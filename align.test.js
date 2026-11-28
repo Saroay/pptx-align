@@ -1,8 +1,10 @@
 const assert = require('node:assert/strict');
+const { execFile } = require('node:child_process');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
+const { promisify } = require('node:util');
 const { DOMParser } = require('@xmldom/xmldom');
 const JSZip = require('jszip');
 const PptxGenJS = require('pptxgenjs');
@@ -10,7 +12,10 @@ const { align } = require('./align');
 
 async function fixture(t) {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'pptx-align-'));
-  const files = { input: path.join(folder, 'before.pptx'), output: path.join(folder, 'after.pptx'), all: path.join(folder, 'all.pptx') };
+  const files = {
+    input: path.join(folder, 'before.pptx'), output: path.join(folder, 'after.pptx'),
+    all: path.join(folder, 'all.pptx'), named: path.join(folder, 'PptxGenJS Presentation.pptx'),
+  };
   t.after(async () => {
     await Promise.all(Object.values(files).map(file => fs.rm(file, { force: true })));
     await fs.rmdir(folder);
@@ -60,5 +65,22 @@ test('skips a move that would newly overlap another object', async t => {
   slide.addShape(deck.ShapeType.rect, { x: 3, y: 0.8, w: 1, h: 0.25 });
   await deck.writeFile({ fileName: input });
   assert.deepEqual(await align(input, { output }), []);
-  await assert.rejects(fs.access(output), { code: 'ENOENT' });
+  assert.deepEqual(await fs.readFile(output), await fs.readFile(input));
+});
+
+test('CLI uses the requested default filename beside the input and never overwrites it', async t => {
+  const { input, named } = await fixture(t);
+  const deck = new PptxGenJS();
+  deck.addSlide().addText('Notes', { x: 1, y: 1, w: 2, h: 0.5 });
+  await deck.writeFile({ fileName: input });
+  const original = await fs.readFile(input);
+  const run = (...args) => promisify(execFile)(process.execPath, [path.join(__dirname, 'align.js'), input, ...args]);
+
+  await run('--dry-run');
+  await assert.rejects(fs.access(named), { code: 'ENOENT' });
+  const { stdout } = await run();
+  assert.ok(stdout.includes(`Saved ${named}`));
+  assert.deepEqual(await fs.readFile(named), original);
+  assert.deepEqual(await fs.readFile(input), original);
+  await assert.rejects(run(), { code: 1, stderr: /Output already exists/ });
 });

@@ -91,8 +91,11 @@ function moveBoxes(tree, slideSize, tolerance) {
     return { name: b.name, dx: (b.next.x - b.x) / INCH, dy: (b.next.y - b.y) / INCH };
   });
 }
-async function align(input, { output, slide, tolerance = 0.38, dryRun = false } = {}) {
-  const pptx = await JSZip.loadAsync(await fs.readFile(input));
+const defaultOutput = input => path.join(path.dirname(input), 'PptxGenJS Presentation.pptx');
+
+async function align(input, { output = defaultOutput(input), slide, tolerance = 0.38, dryRun = false } = {}) {
+  const original = await fs.readFile(input);
+  const pptx = await JSZip.loadAsync(original);
   const parser = new DOMParser({ onError: (level, message) => { if (level !== 'warning') throw Error(message); } });
   async function xml(part) {
     const file = pptx.file(part);
@@ -120,8 +123,8 @@ async function align(input, { output, slide, tolerance = 0.38, dryRun = false } 
     changes.push({ slide: i + 1, moves });
     pptx.file(part, new XMLSerializer().serializeToString(root.ownerDocument), { createFolders: false });
   }
-  if (!dryRun && changes.length) {
-    const data = await pptx.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+  if (!dryRun) {
+    const data = changes.length ? await pptx.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }) : original;
     await fs.writeFile(output, data, { flag: 'wx' });
   }
   return changes;
@@ -133,10 +136,11 @@ async function main() {
   } });
   if (values.help || !positionals.length) {
     console.log('node align.js input.pptx [--slide 4] [--dry-run] [--tolerance 0.38] [-o output.pptx]');
+    console.log('Default output: PptxGenJS Presentation.pptx (beside the input file)');
     return;
   }
   const [input] = positionals;
-  const output = values.output ?? input.replace(/\.pptx$/i, '.aligned.pptx');
+  const output = values.output ?? defaultOutput(input);
   const slide = values.slide === undefined ? undefined : Number(values.slide);
   const tolerance = Number(values.tolerance ?? 0.38);
   if (positionals.length !== 1 || [input, output].some(file => !/\.pptx$/i.test(file))) throw Error('Pass one input .pptx and an optional .pptx output.');
@@ -148,7 +152,8 @@ async function main() {
     console.log(`Slide ${slide}: ${moves.length} object(s) ${dryRun ? 'would move' : 'aligned'}`);
     if (dryRun) for (const { name, dx, dy } of moves) console.log(`  ${name}: x ${dx.toFixed(2)} in, y ${dy.toFixed(2)} in`);
   }
-  console.log(!changes.length ? 'No clear alignment changes found.' : dryRun ? 'Preview only.' : `Saved ${output}`);
+  if (!changes.length) console.log('No clear alignment changes found.');
+  console.log(dryRun ? 'Preview only.' : `Saved ${output}`);
 }
 if (require.main === module) main().catch(error => {
   console.error(error.code === 'EEXIST' ? 'Output already exists. Choose a new name with -o.' : error.message);
