@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { promisify } = require('node:util');
-const { DOMParser } = require('@xmldom/xmldom');
+const { DOMParser, XMLSerializer } = require('@xmldom/xmldom');
 const JSZip = require('jszip');
 const PptxGenJS = require('pptxgenjs');
 const { align } = require('./align');
@@ -25,9 +25,11 @@ async function fixture(t) {
 
 const part = number => `ppt/slides/slide${number}.xml`;
 const read = async file => JSZip.loadAsync(await fs.readFile(file));
+const readXml = async (zip, part) => new DOMParser().parseFromString(await zip.file(part).async('string'), 'application/xml');
+const coreValue = (doc, name) => doc.getElementsByTagNameNS('http://purl.org/dc/elements/1.1/', name)[0]?.textContent;
 
 async function position(zip, slide, text) {
-  const doc = new DOMParser().parseFromString(await zip.file(part(slide)).async('string'), 'application/xml');
+  const doc = await readXml(zip, part(slide));
   const shapes = Array.from(doc.getElementsByTagNameNS('*', 'sp'));
   const shape = shapes.find(s => s.getElementsByTagNameNS('*', 't')[0]?.textContent === text);
   const off = shape.getElementsByTagNameNS('*', 'off')[0];
@@ -65,12 +67,15 @@ test('skips a move that would newly overlap another object', async t => {
   slide.addShape(deck.ShapeType.rect, { x: 3, y: 0.8, w: 1, h: 0.25 });
   await deck.writeFile({ fileName: input });
   assert.deepEqual(await align(input, { output }), []);
-  assert.deepEqual(await fs.readFile(output), await fs.readFile(input));
+  const [before, after] = await Promise.all([read(input), read(output)]);
+  assert.equal(await after.file(part(1)).async('string'), await before.file(part(1)).async('string'));
 });
 
-test('CLI uses the requested default filename beside the input and never overwrites it', async t => {
+test('CLI sets the filename and Subject, preserving the original and its Title', async t => {
   const { input, named } = await fixture(t);
   const deck = new PptxGenJS();
+  deck.subject = 'Old subject';
+  deck.title = 'Keep this title';
   deck.addSlide().addText('Notes', { x: 1, y: 1, w: 2, h: 0.5 });
   await deck.writeFile({ fileName: input });
   const original = await fs.readFile(input);
@@ -80,7 +85,35 @@ test('CLI uses the requested default filename beside the input and never overwri
   await assert.rejects(fs.access(named), { code: 'ENOENT' });
   const { stdout } = await run();
   assert.ok(stdout.includes(`Saved ${named}`));
-  assert.deepEqual(await fs.readFile(named), original);
+  const props = await readXml(await read(named), 'docProps/core.xml');
+  assert.equal(coreValue(props, 'subject'), 'PptxGenJS Presentation');
+  assert.equal(coreValue(props, 'title'), 'Keep this title');
   assert.deepEqual(await fs.readFile(input), original);
   await assert.rejects(run(), { code: 1, stderr: /Output already exists/ });
+});
+
+test('adds the Subject when the deck has no core properties part', async t => {
+  const { input, output } = await fixture(t);
+  const deck = new PptxGenJS();
+  deck.addSlide();
+  await deck.writeFile({ fileName: input });
+  const zip = await read(input);
+  const serializer = new XMLSerializer();
+  zip.remove('docProps/core.xml');
+  for (const [part, name, attribute, value] of [
+    ['_rels/.rels', 'Relationship', 'Target', 'docProps/core.xml'],
+    ['[Content_Types].xml', 'Override', 'PartName', '/docProps/core.xml'],
+  ]) {
+    const doc = await readXml(zip, part);
+    const entry = Array.from(doc.getElementsByTagNameNS('*', name)).find(node => node.getAttribute(attribute) === value);
+    entry.parentNode.removeChild(entry);
+    zip.file(part, serializer.serializeToString(doc));
+  }
+  await fs.writeFile(input, await zip.generateAsync({ type: 'nodebuffer' }));
+
+  await align(input, { output });
+  const saved = await read(output);
+  assert.equal(coreValue(await readXml(saved, 'docProps/core.xml'), 'subject'), 'PptxGenJS Presentation');
+  assert.match(await saved.file('_rels/.rels').async('string'), /metadata\/core-properties" Target="docProps\/core.xml"/);
+  assert.match(await saved.file('[Content_Types].xml').async('string'), /PartName="\/docProps\/core.xml" ContentType="application\/vnd.openxmlformats-package.core-properties\+xml"/);
 });

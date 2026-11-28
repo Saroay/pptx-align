@@ -11,7 +11,7 @@ npm install
 node align.js "My slides.pptx"
 ```
 
-Look for **`PptxGenJS Presentation.pptx`** next to your original. That's the editable copy, even if the script didn't find anything to move. Your original stays put.
+Look for **`PptxGenJS Presentation.pptx`** next to your original. The copy's **Subject** in PowerPoint's file properties is **PptxGenJS Presentation**, too. You get a copy even if the script didn't find anything to move. Your original stays put.
 
 Just want to look at slide 4 first? This prints what would move:
 

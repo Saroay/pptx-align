@@ -91,7 +91,46 @@ function moveBoxes(tree, slideSize, tolerance) {
     return { name: b.name, dx: (b.next.x - b.x) / INCH, dy: (b.next.y - b.y) / INCH };
   });
 }
-const defaultOutput = input => path.join(path.dirname(input), 'PptxGenJS Presentation.pptx');
+const SUBJECT = 'PptxGenJS Presentation';
+const DC = 'http://purl.org/dc/elements/1.1/';
+const CORE = 'http://schemas.openxmlformats.org/package/2006/metadata/core-properties';
+const CORE_REL = 'http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties';
+const defaultOutput = input => path.join(path.dirname(input), `${SUBJECT}.pptx`);
+
+function append(parent, name, attrs) {
+  const node = parent.ownerDocument.createElementNS(parent.namespaceURI, name);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+  return parent.appendChild(node);
+}
+
+async function setSubject(pptx, readXml, saveXml) {
+  const rels = await readXml('_rels/.rels');
+  const rel = children(rels).find(node => attr(node, 'Type') === CORE_REL);
+  const part = rel ? path.posix.normalize(attr(rel, 'Target').replace(/^\/+/, '')) : 'docProps/core.xml';
+  const exists = Boolean(pptx.file(part));
+  const core = exists ? await readXml(part) : rels.ownerDocument.implementation.createDocument(CORE, 'cp:coreProperties').documentElement;
+  const subject = children(core).find(node => node.namespaceURI === DC && node.localName === 'subject') ??
+    core.appendChild(core.ownerDocument.createElementNS(DC, 'dc:subject'));
+
+  if (!rel) {
+    const ids = new Set(children(rels).map(node => attr(node, 'Id')));
+    let id = 1;
+    while (ids.has(`rId${id}`)) id++;
+    append(rels, 'Relationship', { Id: `rId${id}`, Type: CORE_REL, Target: part });
+    saveXml('_rels/.rels', rels);
+  }
+  if (!rel || !exists) {
+    const types = await readXml('[Content_Types].xml');
+    const override = children(types).find(node => attr(node, 'PartName') === `/${part}`) ??
+      append(types, 'Override', { PartName: `/${part}` });
+    override.setAttribute('ContentType', 'application/vnd.openxmlformats-package.core-properties+xml');
+    saveXml('[Content_Types].xml', types);
+  }
+  if (subject.textContent === SUBJECT && rel && exists) return false;
+  subject.textContent = SUBJECT;
+  saveXml(part, core);
+  return true;
+}
 
 async function align(input, { output = defaultOutput(input), slide, tolerance = 0.38, dryRun = false } = {}) {
   const original = await fs.readFile(input);
@@ -104,6 +143,8 @@ async function align(input, { output = defaultOutput(input), slide, tolerance = 
     if (/<!DOCTYPE\b/i.test(source)) throw Error(`Unexpected document type in ${part}`);
     return parser.parseFromString(source, 'application/xml').documentElement;
   }
+  const serializer = new XMLSerializer();
+  const saveXml = (part, root) => pptx.file(part, serializer.serializeToString(root.ownerDocument), { createFolders: false });
   const pres = await xml('ppt/presentation.xml');
   const rels = children(await xml('ppt/_rels/presentation.xml.rels'));
   const size = child(pres, 'sldSz');
@@ -121,10 +162,11 @@ async function align(input, { output = defaultOutput(input), slide, tolerance = 
     const moves = moveBoxes(child(child(root, 'cSld'), 'spTree'), slideSize, tolerance * INCH);
     if (!moves.length) continue;
     changes.push({ slide: i + 1, moves });
-    pptx.file(part, new XMLSerializer().serializeToString(root.ownerDocument), { createFolders: false });
+    saveXml(part, root);
   }
   if (!dryRun) {
-    const data = changes.length ? await pptx.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }) : original;
+    const subjectChanged = await setSubject(pptx, xml, saveXml);
+    const data = changes.length || subjectChanged ? await pptx.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }) : original;
     await fs.writeFile(output, data, { flag: 'wx' });
   }
   return changes;
@@ -136,7 +178,7 @@ async function main() {
   } });
   if (values.help || !positionals.length) {
     console.log('node align.js input.pptx [--slide 4] [--dry-run] [--tolerance 0.38] [-o output.pptx]');
-    console.log('Default output: PptxGenJS Presentation.pptx (beside the input file)');
+    console.log(`Default output: ${SUBJECT}.pptx (beside the input file)`);
     return;
   }
   const [input] = positionals;
